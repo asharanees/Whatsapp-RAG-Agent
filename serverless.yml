@@ -1,0 +1,127 @@
+service: ${env:BUSINESS_NAME}-whatsapp-rag
+
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  runtime: nodejs18.x
+  region: us-east-1
+  stage: ${opt:stage, 'dev'}
+  environment:
+    BUSINESS_NAME: ${env:BUSINESS_NAME}
+    BEDROCK_MODEL_ID: ${env:BEDROCK_MODEL_ID}
+    BEDROCK_KNOWLEDGE_BASE_ID: ${env:BEDROCK_KNOWLEDGE_BASE_ID}
+    WHATSAPP_ACCESS_TOKEN: ${env:WHATSAPP_ACCESS_TOKEN}
+    WHATSAPP_VERIFY_TOKEN: ${env:WHATSAPP_VERIFY_TOKEN}
+    WHATSAPP_PHONE_NUMBER_ID: ${env:WHATSAPP_PHONE_NUMBER_ID}
+    WHATSAPP_APP_SECRET: ${env:WHATSAPP_APP_SECRET}
+    AGENT_EMAIL: ${env:AGENT_EMAIL}
+    DYNAMODB_TABLE_CONVERSATIONS: ${env:BUSINESS_NAME}-whatsapp-conversations
+    SNS_TOPIC_ARN: !Ref AgentNotificationTopic
+    # Development/Testing Configuration
+    USE_MOCK_WHATSAPP: ${env:USE_MOCK_WHATSAPP, 'false'}
+    MOCK_WHATSAPP_RESPONSES: ${env:MOCK_WHATSAPP_RESPONSES, 'false'}
+    BYPASS_SIGNATURE: ${env:BYPASS_SIGNATURE, 'false'}
+    NODE_ENV: ${env:NODE_ENV, 'production'}
+
+  iamRoleStatements:
+    - Effect: Allow
+      Action:
+        - bedrock:InvokeModel
+        - bedrock:Retrieve
+        - bedrock:RetrieveAndGenerate
+        - bedrock:GetKnowledgeBase
+        - bedrock:ListKnowledgeBases
+      Resource: "*"
+    - Effect: Allow
+      Action:
+        - bedrock-agent-runtime:InvokeAgent
+        - bedrock-agent-runtime:Retrieve
+        - bedrock-agent-runtime:RetrieveAndGenerate
+      Resource: "*"
+    - Effect: Allow
+      Action:
+        - dynamodb:Query
+        - dynamodb:Scan
+        - dynamodb:GetItem
+        - dynamodb:PutItem
+        - dynamodb:UpdateItem
+        - dynamodb:DeleteItem
+      Resource:
+        - "arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.DYNAMODB_TABLE_CONVERSATIONS}"
+    - Effect: Allow
+      Action:
+        - sns:Publish
+      Resource: !Ref AgentNotificationTopic
+
+functions:
+  webhook:
+    handler: src/handlers/webhook.handler
+    events:
+      - http:
+          path: webhook
+          method: get
+          cors: true
+      - http:
+          path: webhook
+          method: post
+          cors: true
+      - http:
+          path: health
+          method: get
+          cors: true
+
+resources:
+  Resources:
+    ConversationsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${env:BUSINESS_NAME}-whatsapp-conversations
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+        BillingMode: PAY_PER_REQUEST
+        Tags:
+          - Key: BusinessName
+            Value: ${env:BUSINESS_NAME}
+          - Key: Service
+            Value: WhatsApp-RAG-Integration
+    
+
+    AgentNotificationTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${env:BUSINESS_NAME}-whatsapp-notifications
+        DisplayName: ${env:BUSINESS_NAME} WhatsApp Agent Notifications
+        Tags:
+          - Key: BusinessName
+            Value: ${env:BUSINESS_NAME}
+          - Key: Service
+            Value: WhatsApp-RAG-Integration
+    
+    AgentEmailSubscription:
+      Type: AWS::SNS::Subscription
+      Properties:
+        Protocol: email
+        TopicArn: !Ref AgentNotificationTopic
+        Endpoint: ${env:AGENT_EMAIL}
+
+  Outputs:
+    WebhookUrl:
+      Description: WhatsApp Webhook URL for Meta Developer Portal
+      Value: !Sub 'https://${ApiGatewayRestApi}.execute-api.${AWS::Region}.amazonaws.com/${self:provider.stage}/webhook'
+    
+    SNSTopicArn:
+      Description: SNS Topic ARN for agent notifications
+      Value: !Ref AgentNotificationTopic
+    
+    ConversationsTableName:
+      Description: DynamoDB table name for conversations
+      Value: !Ref ConversationsTable
+
+plugins:
+  - serverless-dotenv-plugin
+  - serverless-plugin-typescript
